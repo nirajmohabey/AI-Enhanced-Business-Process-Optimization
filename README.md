@@ -150,6 +150,8 @@ Training runs during **image build**; API serves on **port 8000**. Logs and pred
 python -m pytest -q
 ```
 
+`pytest` will **train models automatically** on first run if `models/artifacts/` is missing valid `*.joblib` files or the scikit-learn version no longer matches the training metadata (artifacts are **not** committed—only `models/artifacts/.gitkeep` is in git).
+
 ---
 
 ## 7. Example API usage

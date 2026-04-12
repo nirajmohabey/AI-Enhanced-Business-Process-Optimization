@@ -7,4 +7,6 @@ __pycache__/
 .env
 monitoring/data/*.jsonl
 models/artifacts/*.joblib
+models/artifacts/manifest.json
+models/artifacts/reference_stats.json
 src/trained_model.pkl

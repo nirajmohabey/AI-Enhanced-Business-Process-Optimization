@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Tuple
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
@@ -128,6 +129,7 @@ def run_training(
 
     manifest = {
         "trained_at": datetime.now(timezone.utc).isoformat(),
+        "sklearn_version": sklearn.__version__,
         "data_source": str(raw_csv.resolve()),
         "n_rows": int(len(df)),
         "n_train": int(len(X_train)),

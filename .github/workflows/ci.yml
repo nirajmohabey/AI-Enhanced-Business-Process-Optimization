@@ -6,26 +6,47 @@ on:
   pull_request:
     branches: [main, master]
 
+# Pin permissions for supply-chain hygiene
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      # Avoid oversubscription / flakes on shared runners
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      XGBOOST_NUM_THREADS: "1"
+
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install system libraries (OpenMP for XGBoost wheels)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgomp1
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements.txt
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
 
       - name: Train models (artifacts)
         run: python scripts/train_all.py
 
       - name: Run tests
-        run: pytest -q
+        run: python -m pytest -q --tb=short
 
       - name: Smoke import API
         run: python -c "from api.main import app; print(app.title)"
