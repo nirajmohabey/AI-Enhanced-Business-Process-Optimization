@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from api.dependencies import (
+    require_feedback_store,
+    require_metrics_stack,
+    require_optimizer,
+    require_predict_stack,
+    require_simulator,
+)
+from api.schemas import FeedbackRequest, OptimizeRequest, PredictRequest, SimulateRequest
+from core.config import get_settings, load_ops_config
+from decision_engine.business_metrics import KPI_SUMMARY, BusinessMetricsCalculator
+from decision_engine.optimizer import ProcessOptimizer
+from decision_engine.recommendations import StructuredRecommendationEngine
+from decision_engine.simulator import ScenarioSimulator
+from features.compute import FeatureComputer
+from models.inference import load_bundle, load_reference_stats
+from monitoring.drift import DriftDetector
+from monitoring.feedback_store import FeedbackStore
+from monitoring.retrain import RetrainAdvisor
+
+logger = logging.getLogger("bpo.api")
+
+
+def _configure_logging(settings, app: FastAPI) -> None:
+    if getattr(app.state, "_bpo_logging_configured", False):
+        return
+    settings.logs_dir.mkdir(parents=True, exist_ok=True)
+    log_path = settings.resolved_api_log_path.resolve()
+    bpo = logging.getLogger("bpo")
+    bpo.setLevel(getattr(logging, settings.log_level.upper(), logging.INFO))
+    fh = logging.FileHandler(log_path, encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    bpo.addHandler(fh)
+    app.state._bpo_logging_configured = True
+    logger.info("File logging for logger 'bpo' at %s", log_path)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    _configure_logging(settings, app)
+    app.state.settings = settings
+    app.state.ops_config = load_ops_config(settings.config_yaml_path)
+
+    settings.monitoring_dir.mkdir(parents=True, exist_ok=True)
+    settings.artifact_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        app.state.bundle = load_bundle(settings.artifact_dir)
+    except FileNotFoundError as e:
+        logger.error("%s", e)
+        app.state.bundle = None
+
+    app.state.feedback_store = FeedbackStore(settings.resolved_predictions_log_path())
+    ref_stats = load_reference_stats(settings.artifact_dir)
+    app.state.drift_detector = DriftDetector(settings.artifact_dir / "reference_stats.json")
+
+    hourly = float(app.state.ops_config.get("business", {}).get("hourly_value_usd", 85))
+    b = app.state.bundle
+    app.state.simulator = ScenarioSimulator(b, hourly_value_usd=hourly) if b else None
+    app.state.optimizer = ProcessOptimizer(b, hourly_value_usd=hourly) if b else None
+    app.state.rec_engine = StructuredRecommendationEngine(ref_stats or {})
+
+    primary = (b.manifest.get("primary_model") if b else None) or "random_forest"
+    test_mae = None
+    if b and b.manifest.get("metrics_test"):
+        test_mae = b.manifest["metrics_test"].get(primary, {}).get("mae")
+    app.state.retrain_advisor = RetrainAdvisor(
+        app.state.feedback_store,
+        app.state.drift_detector,
+        test_mae_baseline=test_mae,
+    )
+
+    logger.info("Startup complete (model_loaded=%s)", b is not None)
+    yield
+    logger.info("Shutdown")
+
+
+app = FastAPI(
+    title="Business Process Optimization API",
+    version="2.0.0",
+    description="Decision intelligence API: cost prediction, simulation, optimization, monitoring.",
+    lifespan=lifespan,
+)
+
+_cors = os.environ.get("BPO_CORS_ORIGINS")
+if _cors is None or not str(_cors).strip():
+    _allow_origins = ["*"]
+else:
+    _allow_origins = [x.strip() for x in str(_cors).split(",") if x.strip()]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allow_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+static_dir = Path(__file__).resolve().parent / "static"
+templates_dir = Path(__file__).resolve().parent / "templates"
+if static_dir.exists():
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+templates = Jinja2Templates(directory=str(templates_dir))
+
+
+@app.get("/health")
+def health(request: Request):
+    loaded = getattr(request.app.state, "bundle", None) is not None
+    return {
+        "status": "ok",
+        "model_loaded": loaded,
+        "api_version": request.app.version,
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    return templates.TemplateResponse("index.html", {"request": request})
+
+
+@app.post("/predict")
+def predict(
+    body: PredictRequest,
+    st: Annotated[Any, Depends(require_predict_stack)],
+):
+    computer = FeatureComputer()
+    X = computer.row_to_frame(body.task_name, body.duration_hours, body.error_rate)
+    pred_primary = float(st.bundle.predict_primary(X)[0])
+    pred_linear = float(st.bundle.predict_linear(X)[0])
+    st.drift_detector.observe(body.duration_hours, body.error_rate)
+
+    recs = st.rec_engine.recommend(
+        body.task_name,
+        body.duration_hours,
+        body.error_rate,
+        pred_primary,
+        linear_baseline_cost=pred_linear,
+    )
+
+    primary_name = st.bundle.manifest.get("primary_model", "random_forest")
+    pid = st.feedback_store.append_prediction(
+        {
+            "task_name": body.task_name,
+            "duration_hours": body.duration_hours,
+            "error_rate": body.error_rate,
+            "predicted_cost": pred_primary,
+            "model": primary_name,
+        }
+    )
+
+    hourly = float(st.ops_config.get("business", {}).get("hourly_value_usd", 85))
+    calc = BusinessMetricsCalculator(hourly_value_usd=hourly)
+    modeled_impact = calc.compare_models_same_inputs(
+        linear_baseline_cost=pred_linear,
+        primary_cost=pred_primary,
+        duration_hours=body.duration_hours,
+        error_rate=body.error_rate,
+    )
+
+    logger.info(
+        "predict task=%s cost_primary=%.2f cost_linear=%.2f id=%s",
+        body.task_name,
+        pred_primary,
+        pred_linear,
+        pid,
+    )
+
+    return {
+        "prediction_id": pid,
+        "predicted_cost": round(pred_primary, 2),
+        "baseline_linear_cost": round(pred_linear, 2),
+        "primary_model": primary_name,
+        "recommendations": recs,
+        "modeled_business_impact": modeled_impact,
+    }
+
+
+@app.post("/simulate")
+def simulate(
+    body: SimulateRequest,
+    sim: Annotated[ScenarioSimulator, Depends(require_simulator)],
+):
+    scenarios = [s.model_dump() for s in body.scenarios]
+    return sim.simulate(
+        body.task_name,
+        body.baseline_duration_hours,
+        body.baseline_error_rate,
+        scenarios,
+    )
+
+
+@app.post("/optimize")
+def optimize(
+    body: OptimizeRequest,
+    opt: Annotated[ProcessOptimizer, Depends(require_optimizer)],
+):
+    if body.mode == "minimize_cost":
+        return opt.minimize_cost(body.task_name)
+    return opt.target_cost(
+        body.task_name,
+        float(body.target_cost or 0),
+        float(body.current_duration_hours or 0),
+        float(body.current_error_rate or 0),
+        tolerance_pct=body.tolerance_pct,
+    )
+
+
+@app.post("/feedback")
+def feedback(
+    body: FeedbackRequest,
+    store: Annotated[FeedbackStore, Depends(require_feedback_store)],
+):
+    ok = store.attach_actual(body.prediction_id, body.actual_cost_usd)
+    if not ok:
+        raise HTTPException(status_code=404, detail="prediction_id not found")
+    logger.info("feedback id=%s actual=%.2f", body.prediction_id, body.actual_cost_usd)
+    return {"ok": True, "message": "actual_cost attached"}
+
+
+@app.get("/metrics")
+def metrics(st: Annotated[Any, Depends(require_metrics_stack)]):
+    drift_cfg = st.ops_config.get("drift", {})
+    retrain_cfg = st.ops_config.get("retrain", {})
+    drift_status = st.drift_detector.status(z_threshold=float(drift_cfg.get("zscore_threshold", 2.5)))
+    advice = st.retrain_advisor.advise(
+        drift_z_threshold=float(retrain_cfg.get("drift_zscore_threshold", 3.0)),
+        min_feedback_samples=int(retrain_cfg.get("min_feedback_samples_for_mae", 20)),
+        feedback_mae_ratio=float(retrain_cfg.get("feedback_mae_ratio_vs_baseline", 1.25)),
+    )
+
+    manifest = st.bundle.manifest
+    primary = manifest.get("primary_model", "random_forest")
+
+    return {
+        "model": {
+            "primary": primary,
+            "trained_at": manifest.get("trained_at"),
+            "metrics_test": manifest.get("metrics_test"),
+            "feature_importance_top": manifest.get("feature_importance", [])[:10],
+        },
+        "monitoring": {
+            "drift": drift_status,
+            "feedback_mae": advice.get("feedback_mae"),
+            "retrain": {
+                "retrain_recommended": advice.get("retrain_recommended"),
+                "reasons": advice.get("reasons"),
+            },
+        },
+        "business": {
+            "modeled_hourly_value_usd": st.ops_config.get("business", {}).get("hourly_value_usd", 85),
+            "kpi_summary": KPI_SUMMARY,
+            "note": "All modeled_* KPIs come from decision_engine.business_metrics.BusinessMetricsCalculator.",
+        },
+    }

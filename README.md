@@ -1,84 +1,221 @@
 # AI-Enhanced Business Process Optimization
 
-## Overview
-This project aims to develop an AI-driven platform that analyzes existing business processes, identifies inefficiencies, and provides actionable recommendations for automation and optimization. By leveraging machine learning and generative AI, we aim to enhance operational efficiency for clients, helping them achieve their business objectives more effectively.
+**End-to-end decision intelligence platform** for operational cost modeling: validated data ingestion, ML pipelines (linear + ensemble + gradient boosting), scenario simulation, constrained optimization, structured recommendations, live monitoring (feedback + drift + retrain signals), and production packaging (Docker + CI).
 
+---
 
-## Business Outcomes
+## 1. Problem statement
 
-1. Improved Operational Efficiency: Streamline processes by identifying bottlenecks and recommending optimizations, leading to reduced costs and time savings.
+Business teams need to **estimate process cost** from task context (duration, quality/error signals, task type), **compare what-if operating points**, and **prioritize improvements**—without ad-hoc spreadsheets or opaque black-box text. The system must be **auditable** (explicit KPI math), **deployable**, and **observable** (prediction logging, drift vs training, feedback loop).
 
-2. Data-Driven Decision Making: Provide actionable insights based on historical data analysis, enabling stakeholders to make informed decisions that align with business goals.
+---
 
-3. Enhanced Customer Satisfaction: Optimize processes that directly affect customer interactions, improving service delivery and client satisfaction.
+## 2. Solution overview
 
-4. Scalable Solutions: Create a flexible framework that can be adapted to various industries, allowing the platform to serve a diverse clientele.
+This repository implements a **layered AI system**:
 
-5. Proactive Risk Management: Identify potential issues before they escalate, allowing businesses to mitigate risks effectively.
+1. **Data** — CSV ingestion with schema and quality rules.  
+2. **Features** — Consistent online/offline feature rows (lightweight feature-store pattern).  
+3. **ML** — `sklearn` **pipelines** (preprocess + regressor): linear baseline, Random Forest, XGBoost; primary model selected by test MAE; **permutation importance** persisted.  
+4. **Decision engine** — Same **KPI calculator** for `/predict`, `/simulate`, and `/optimize`; rule-based **structured recommendations** (no free-form LLM in the critical path).  
+5. **API** — **FastAPI** with OpenAPI docs, CORS, health check.  
+6. **Monitoring** — JSONL prediction log, optional actuals via `/feedback`, z-score **drift** vs training reference, **retrain advisor**.  
+7. **Deployment** — Dockerfile (train at build), Compose, GitHub Actions CI.
 
-6. Training and Development Opportunities: Equip teams with AI and data analytics skills, fostering a culture of continuous improvement.
+---
 
-## Key Features
+## 3. System architecture
 
-1. Data Preprocessing: Clean and prepare data for analysis, ensuring high-quality inputs for machine learning models.
+### Layer flow (strict separation)
 
-2. Machine Learning Model: Predict costs and efficiency metrics based on input parameters, helping to identify potential areas for improvement.
+| Layer | Package / path | Responsibility |
+|--------|----------------|----------------|
+| **Data** | `data_pipeline/` | Ingest CSV, validate columns, ranges, nulls |
+| **Features** | `features/` | `FeatureComputer`, `FeatureStore` (training + online rows) |
+| **ML** | `models/` | Train, evaluate, save `joblib` + `manifest.json` + `reference_stats.json` |
+| **Decision** | `decision_engine/` | `BusinessMetricsCalculator`, `ScenarioSimulator`, `ProcessOptimizer`, `StructuredRecommendationEngine` |
+| **API** | `api/` | FastAPI routes, dependencies, static UI |
+| **Monitoring** | `monitoring/` | `FeedbackStore`, `DriftDetector`, `RetrainAdvisor` |
+| **Config** | `core/config.py`, `configs/default.yaml`, `.env` | Paths, thresholds, business assumptions |
+| **Ops** | `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml` | Container + CI |
 
-3. Generative AI Integration: Use LLMs to generate actionable recommendations based on model predictions, providing context-aware insights.
+### Architecture diagram (text)
 
-4. API Development: A robust API that allows users to interact with the system, submit data, and receive insights in real-time.
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Raw data (CSV)                                                  │
+└────────────────────────────┬────────────────────────────────────┘
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Data layer: ingestion + validation (data_pipeline)              │
+└────────────────────────────┬────────────────────────────────────┘
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Feature layer: FeatureStore / FeatureComputer (features)        │
+└────────────────────────────┬────────────────────────────────────┘
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  ML layer: preprocess → Linear / RF / XGB → metrics + importance │
+│  Artifacts: models/artifacts/*.joblib, manifest, reference_stats   │
+└────────────────────────────┬────────────────────────────────────┘
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Decision engine: simulate · optimize · structured recommendations │
+│  KPIs: BusinessMetricsCalculator (single source of truth)        │
+└────────────────────────────┬────────────────────────────────────┘
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  API layer: FastAPI — /predict /simulate /optimize /feedback     │
+│             /metrics /health  +  optional web UI                 │
+└────────────┬───────────────────────────────┬─────────────────────┘
+             │                               │
+             ▼                               ▼
+┌────────────────────────┐     ┌──────────────────────────────────┐
+│  Client / dashboard    │     │  Monitoring: predictions JSONL     │
+│  (browser / HTTP)    │     │  feedback MAE · drift · retrain    │
+└────────────────────────┘     └──────────────────────────────────┘
+```
 
-5. Visualization Dashboard: An optional dashboard to visualize key metrics and recommendations, aiding in the decision-making process.
+**Rule:** API and decision code do not reimplement preprocessing; they use trained **pipelines** and shared **KPI** functions.
 
-### Getting Started
-Prerequisites
-Python 3.x
-Required libraries listed in requirements.txt
+---
 
-### Installation
+## 4. Core capabilities
 
-Clone the repository:
-git clone <repository-url>
-cd business-process-optimization
+| Capability | Where |
+|------------|--------|
+| Schema validation & cleaning | `data_pipeline/validation.py`, `ingestion.py` |
+| Training + model comparison | `models/training.py`, `evaluation.py` |
+| Inference bundle load | `models/inference.py` |
+| What-if scenarios + KPIs | `POST /simulate` → `decision_engine/simulator.py` |
+| Grid optimization | `POST /optimize` → `decision_engine/optimizer.py` |
+| Structured recommendations | `POST /predict` → `decision_engine/recommendations.py` |
+| Prediction audit trail | `monitoring/feedback_store.py` |
+| Drift vs training | `monitoring/drift.py` |
+| Retrain signals | `monitoring/retrain.py` + `GET /metrics` |
 
-### Install the required libraries:
+---
 
+## 5. Tech stack
+
+- **Language:** Python 3.11+ (CI); 3.10+ generally OK  
+- **API:** FastAPI, Uvicorn, Pydantic v2, pydantic-settings  
+- **ML:** scikit-learn (pipelines, ColumnTransformer, OneHotEncoder), XGBoost, joblib, numpy, pandas  
+- **Config:** YAML + environment variables (`BPO_*`)  
+- **Ops:** Docker, Docker Compose, GitHub Actions  
+- **Tests:** pytest, httpx (via Starlette TestClient)
+
+---
+
+## 6. Setup instructions
+
+### Local
+
+```bash
+python -m venv venv
+# Windows: venv\Scripts\activate
+# macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
+python scripts/train_all.py
+uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
+```
 
-### Prepare your data:
-Ensure your dataset is in CSV format and follows the specified structure.
+- **UI:** http://127.0.0.1:8000/  
+- **OpenAPI:** http://127.0.0.1:8000/docs  
+- **Health:** http://127.0.0.1:8000/health  
 
-### Usage
+### Docker
 
-#### **1. Run the Backend**  
-- Start the API server:  
-  python app.py
+```bash
+docker compose up --build
+```
 
-#### **2. Set Up the Frontend**  
-- Ensure these files are in the project:  
-  - `index.html` (UI)  
-  - `style.css` (Styling)  
-  - `script.js` (API calls)  
-- Open `index.html` in a browser.  
+Training runs during **image build**; API serves on **port 8000**. Logs and prediction JSONL can be mounted via `docker-compose.yml` volumes.
 
-#### **3. Use the Application**  
-- Enter **Task Name** (e.g., "Coding").  
-- Input **Duration (Hours)** (e.g., `10`).  
-- Provide **Error Rate (%)** (e.g., `5.0`).  
-- Click **"Predict Cost"** to view:  
-  - **Predicted Cost (USD)**  
-  - **Recommendations for optimization**  
+### Configuration
 
-#### **4. API Usage (Alternative)**  
-- Send a POST request to `/predict`:  
-  {
-    "task_name": "Coding",
-    "duration_hours": 10,
-    "error_rate": 5.0
-  }
-- API Response:  
-  {
-    "predicted_cost": 120.50,
-    "recommendations": "Reduce error rate to lower cost."
-  }
-  ```  
+- **`configs/default.yaml`** — drift/retrain thresholds, modeled hourly rate for labor-value KPIs.  
+- **`.env.example`** — copy to `.env` for `BPO_LOG_LEVEL`, `BPO_CONFIG_YAML_PATH`, `BPO_CORS_ORIGINS`, etc.  
+- **File logging:** `logs/api.log` (logger namespace `bpo` / `bpo.api`).
+
+### Data
+
+- Default CSV: `data/business_process_data.csv`  
+- Regenerate synthetic demo data: `python data/generate_dataset.py`  
+- Validate raw file: `python scripts/validate_data.py`
+
+### Tests
+
+```bash
+python -m pytest -q
+```
+
+---
+
+## 7. Example API usage
+
+**Predict (returns `prediction_id` for feedback)**
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/predict \
+  -H "Content-Type: application/json" \
+  -d "{\"task_name\":\"Coding\",\"duration_hours\":8,\"error_rate\":4}"
+```
+
+**Simulate scenarios**
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/simulate \
+  -H "Content-Type: application/json" \
+  -d "{\"task_name\":\"Coding\",\"baseline_duration_hours\":10,\"baseline_error_rate\":5,\"scenarios\":[{\"duration_hours\":8,\"error_rate\":3}]}"
+```
+
+**Optimize (minimize predicted cost over a bounded grid)**
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/optimize \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"minimize_cost\",\"task_name\":\"Coding\"}"
+```
+
+**Attach actual cost (closes the loop)**
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/feedback \
+  -H "Content-Type: application/json" \
+  -d "{\"prediction_id\":\"<uuid-from-predict>\",\"actual_cost_usd\":1200}"
+```
+
+**Monitoring & model quality**
+
+```bash
+curl -s http://127.0.0.1:8000/metrics
+```
+
+---
+
+## 8. Business impact (modeled)
+
+All `modeled_*` fields are **explicit projections** for decision support (see `decision_engine/business_metrics.py` and `KPI_SUMMARY` in code). They are **consistent** across:
+
+- **`/predict`** — `modeled_business_impact`: compares **primary vs linear** model at the **same** operating point (duration/error unchanged → throughput/efficiency deltas are zero; cost delta reflects model disagreement).  
+- **`/simulate`** — per-scenario **cost reduction %, efficiency gain %, throughput (cycle-time proxy), labor value, error reduction** vs the stated baseline scenario.  
+- **`/optimize`** — **minimize_cost** uses a documented **reference corner** of the feasible grid plus **business_metrics** to the optimum; **target_cost** compares **current** vs **recommended** state.
+
+**Disclaimer:** Not audited financials or guaranteed operational savings—intended for portfolio-grade **system design** and **product narrative** with honest labeling.
+
+---
+
+## Repository map (quick)
+
+```
+data_pipeline/   features/   models/   decision_engine/
+monitoring/      api/        core/     configs/
+scripts/         tests/      data/
+```
+
+---
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

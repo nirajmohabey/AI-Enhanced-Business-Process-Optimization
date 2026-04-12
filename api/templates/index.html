@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BPO — Decision Intelligence</title>
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div class="container">
+        <h1>AI-Enhanced Business Process Optimization</h1>
+        <p class="tagline">Predict · simulate · optimize (FastAPI v2)</p>
+        <form id="predictionForm">
+            <label for="task_name">Task name</label>
+            <input type="text" id="task_name" name="task_name" required placeholder="e.g., Coding">
+
+            <label for="duration_hours">Duration (hours)</label>
+            <input type="number" id="duration_hours" name="duration_hours" required step="0.1" placeholder="10">
+
+            <label for="error_rate">Error rate (%)</label>
+            <input type="number" id="error_rate" name="error_rate" required step="0.1" placeholder="5.0">
+
+            <button type="submit">Predict cost</button>
+        </form>
+
+        <div id="result" class="hidden">
+            <h2>Prediction</h2>
+            <p><strong>Prediction ID:</strong> <span id="predictionId">—</span></p>
+            <p><strong>Predicted cost (primary):</strong> <span id="predictedCost">—</span> USD</p>
+            <p><strong>Linear baseline:</strong> <span id="linearCost">—</span> USD</p>
+            <p><strong>Model:</strong> <span id="modelName">—</span></p>
+            <h3>Structured recommendations</h3>
+            <ul id="recommendations"></ul>
+            <p class="disclaimer" id="disclaimer"></p>
+        </div>
+    </div>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>

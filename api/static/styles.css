@@ -6,7 +6,7 @@ body {
     display: flex;
     justify-content: center;
     align-items: center;
-    height: 100vh;
+    min-height: 100vh;
 }
 
 .container {
@@ -14,18 +14,27 @@ body {
     padding: 2rem;
     border-radius: 8px;
     box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
-    width: 400px;
+    width: 440px;
+    max-width: 95vw;
     text-align: center;
 }
 
-h1 {
+.tagline {
+    color: #666;
+    font-size: 0.9rem;
+    margin-top: -0.5rem;
     margin-bottom: 1.5rem;
+}
+
+h1 {
+    margin-bottom: 0.5rem;
     color: #333;
 }
 
 form {
     display: flex;
     flex-direction: column;
+    text-align: left;
 }
 
 label {
@@ -61,18 +70,30 @@ button:hover {
     text-align: left;
 }
 
-#result h2 {
-    margin-bottom: 1rem;
+#result.hidden {
+    display: none;
+}
+
+#result h2, #result h3 {
     color: #333;
 }
 
-#result p {
-    margin: 0.5rem 0;
-    color: #555;
+#recommendations {
+    list-style: none;
+    padding-left: 0;
+    color: #444;
 }
 
-#recommendations {
-    list-style-type: disc;
-    padding-left: 1.5rem;
-    color: #555;
+#recommendations li {
+    border-left: 3px solid #007bff;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.75rem;
+    background: #f8f9fc;
+    text-align: left;
+}
+
+.disclaimer {
+    font-size: 0.8rem;
+    color: #777;
+    margin-top: 1rem;
 }

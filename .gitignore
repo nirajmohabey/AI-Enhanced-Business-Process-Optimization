@@ -1,2 +1,10 @@
 venv/
 logs/
+__pycache__/
+.pytest_cache/
+*.pyc
+.mypy_cache/
+.env
+monitoring/data/*.jsonl
+models/artifacts/*.joblib
+src/trained_model.pkl

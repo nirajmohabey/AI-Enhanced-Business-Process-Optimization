@@ -1,0 +1,14 @@
+# Operational defaults — override via environment (BPO_*) where supported.
+# Reload: restart API after edits (config is read at startup).
+
+business:
+  hourly_value_usd: 85
+
+drift:
+  zscore_threshold: 2.5
+  min_samples: 50
+
+retrain:
+  drift_zscore_threshold: 3.0
+  min_feedback_samples_for_mae: 20
+  feedback_mae_ratio_vs_baseline: 1.25

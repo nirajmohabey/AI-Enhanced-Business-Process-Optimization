@@ -1,0 +1,27 @@
+{
+  "Duration_Hours": {
+    "mean": 10.57025,
+    "std": 5.747777357863599
+  },
+  "Error_Rate": {
+    "mean": 4.993388305252456,
+    "std": 2.9033020675169796
+  },
+  "task_counts": {
+    "Testing": 568,
+    "Approve Invoice": 566,
+    "Market Research": 555,
+    "Initial Contact": 547,
+    "Review Documents": 545,
+    "Requirements Gathering": 539,
+    "Launch Campaign": 535,
+    "Coding": 535,
+    "Verify Invoice": 531,
+    "Conduct Interviews": 526,
+    "Receive Invoice": 522,
+    "Product Design": 515,
+    "Collect Documents": 511,
+    "Job Posting": 508,
+    "Screen Candidates": 497
+  }
+}
