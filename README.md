@@ -1,6 +1,6 @@
 # AI-Enhanced Business Process Optimization
 
-**End-to-end decision intelligence platform** for operational cost modeling: validated data ingestion, ML pipelines (linear + ensemble + gradient boosting), scenario simulation, constrained optimization, structured recommendations, live monitoring (feedback + drift + retrain signals), and production packaging (Docker + CI).
+Train a model on operating costs, then compare how changes to a process affect its predicted cost. The optimizer searches within the constraints you set.
 
 ---
 
