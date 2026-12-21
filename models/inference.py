@@ -44,6 +44,8 @@ def load_bundle(artifact_dir: Path) -> ModelBundle:
     if not primary_path.exists():
         raise FileNotFoundError(f"Missing model artifact: {primary_path}")
     primary = joblib.load(primary_path)
+    if "reg__n_jobs" in primary.get_params():
+        primary.set_params(reg__n_jobs=1)
     linear = joblib.load(linear_path) if linear_path.exists() else primary
 
     logger.info("Loaded model bundle; primary=%s", primary_name)

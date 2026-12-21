@@ -12,7 +12,7 @@
         <p class="tagline">Predict · simulate · optimize (FastAPI v2)</p>
         <form id="predictionForm">
             <label for="task_name">Task name</label>
-            <input type="text" id="task_name" name="task_name" required placeholder="e.g., Coding">
+            <input type="text" id="task_name" name="task_name" maxlength="200" required placeholder="e.g., Coding">
 
             <label for="duration_hours">Duration (hours)</label>
             <input type="number" id="duration_hours" name="duration_hours" required step="0.1" placeholder="10">

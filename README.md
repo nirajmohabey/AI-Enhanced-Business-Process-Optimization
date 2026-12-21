@@ -19,7 +19,7 @@ This repository implements a **layered AI system**:
 3. **ML** — `sklearn` **pipelines** (preprocess + regressor): linear baseline, Random Forest, XGBoost; primary model selected by test MAE; **permutation importance** persisted.  
 4. **Decision engine** — Same **KPI calculator** for `/predict`, `/simulate`, and `/optimize`; rule-based **structured recommendations** (no free-form LLM in the critical path).  
 5. **API** — **FastAPI** with OpenAPI docs, CORS, health check.  
-6. **Monitoring** — JSONL prediction log, optional actuals via `/feedback`, z-score **drift** vs training reference, **retrain advisor**.  
+6. **Monitoring** — SQLite stores trusted predictions and optional actual costs. Drift and retraining advice use bounded windows of trusted sources.
 7. **Deployment** — Dockerfile (train at build), Compose, GitHub Actions CI.
 
 ---
@@ -71,7 +71,7 @@ This repository implements a **layered AI system**:
              │                               │
              ▼                               ▼
 ┌────────────────────────┐     ┌──────────────────────────────────┐
-│  Client / dashboard    │     │  Monitoring: predictions JSONL     │
+│  Client / dashboard    │     │  Monitoring: SQLite predictions    │
 │  (browser / HTTP)    │     │  feedback MAE · drift · retrain    │
 └────────────────────────┘     └──────────────────────────────────┘
 ```
@@ -130,7 +130,10 @@ uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
 docker compose up --build
 ```
 
-Training runs during **image build**; API serves on **port 8000**. Logs and prediction JSONL can be mounted via `docker-compose.yml` volumes.
+Training runs during the image build. Compose binds port 8000 to loopback.
+Use local quota-controlled volumes for `monitoring/data` and `logs`. Allow
+space for the 16 MiB SQLite database and its rollback journal. API logs rotate
+at 1 MiB with three backups. Compose limits container logs separately.
 
 ### Configuration
 
@@ -156,10 +159,39 @@ python -m pytest -q
 
 ## 7. Example API usage
 
-**Predict (returns `prediction_id` for feedback)**
+### Trusted clients and previews
+
+The browser and unauthenticated callers can preview predictions and simulations.
+Previews return a null prediction ID and never enter the monitoring data.
+Set `BPO_TRUSTED_CLIENTS` on the server to a JSON object mapping approved
+source names to distinct random bearer tokens. Generate a separate value for
+each source with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+Provision each caller with just its own token as `BPO_TOKEN`. Use TLS for
+remote access. An unconfigured server rejects optimization and feedback.
+
+The same client that registered a prediction can attach its actual cost once,
+from $0 through $1,000,000. Monitoring uses the median of source-level means
+from at least three distinct clients. Drift considers the last 200 trusted
+predictions in this worker. Feedback MAE considers the latest 1,000 actuals.
+An operator must review the advice and separately authorize training.
+
+SQLite stores up to 10,000 predictions for 30 days. Writes and readiness
+checks prune expired rows. Monitor `/ready` for storage pressure and `/health`
+for liveness. When upgrading, archive legacy JSONL separately. The API
+starts a new trusted database and leaves old, unattributed records untouched.
+
+Each worker admits eight concurrent requests to the guarded routes, including
+one optimization, with a 16 KiB request limit and a five-second body deadline.
+The per-minute limits are 300 total, 60 per network address, 30 per principal
+and five optimizations per principal. Apply shared limits at the proxy when
+running multiple workers. Searches have a ten-second response deadline.
+A timed-out native model call retains its slot until it finishes.
+
+**Register a trusted prediction for feedback**
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/predict \
+  -H "Authorization: Bearer $BPO_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"task_name\":\"Coding\",\"duration_hours\":8,\"error_rate\":4}"
 ```
@@ -176,6 +208,7 @@ curl -s -X POST http://127.0.0.1:8000/simulate \
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/optimize \
+  -H "Authorization: Bearer $BPO_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"mode\":\"minimize_cost\",\"task_name\":\"Coding\"}"
 ```
@@ -184,6 +217,7 @@ curl -s -X POST http://127.0.0.1:8000/optimize \
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/feedback \
+  -H "Authorization: Bearer $BPO_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"prediction_id\":\"<uuid-from-predict>\",\"actual_cost_usd\":1200}"
 ```

@@ -19,9 +19,16 @@ class ProcessOptimizer:
         self.computer = FeatureComputer()
         self.metrics = BusinessMetricsCalculator(hourly_value_usd=hourly_value_usd)
 
-    def _predict(self, task_name: str, d: float, e: float) -> float:
-        X = self.computer.row_to_frame(task_name, d, e)
-        return float(self.bundle.predict_primary(X)[0])
+    def _grid(self, task_name, d_vals, e_vals, ref_d, ref_e):
+        # Preserve duration-major ordering for ties. Include the reference
+        # in this same call, but exclude it from the candidate search.
+        points = [(float(d), float(e)) for d in d_vals for e in e_vals]
+        rows = [
+            {"task_name": task_name, "duration_hours": d, "error_rate": e}
+            for d, e in [*points, (ref_d, ref_e)]
+        ]
+        predictions = self.bundle.predict_primary(self.computer.materialize_batch(rows))
+        return points, predictions[:-1], float(predictions[-1])
 
     def minimize_cost(
         self,
@@ -33,18 +40,13 @@ class ProcessOptimizer:
     ) -> Dict[str, Any]:
         d_vals = np.linspace(duration_bounds[0], duration_bounds[1], grid_d)
         e_vals = np.linspace(error_bounds[0], error_bounds[1], grid_e)
-        best = None
-        for d in d_vals:
-            for e in e_vals:
-                p = self._predict(task_name, float(d), float(e))
-                if best is None or p < best[0]:
-                    best = (p, float(d), float(e))
-        assert best is not None
-        pred, d_opt, e_opt = best
         # Reference "unoptimized" corner of feasible region (defensible demo default).
         ref_d = float(duration_bounds[1])
         ref_e = float((error_bounds[0] + error_bounds[1]) / 2.0)
-        base_p = self._predict(task_name, ref_d, ref_e)
+        points, costs, base_p = self._grid(task_name, d_vals, e_vals, ref_d, ref_e)
+        index = int(np.argmin(costs))
+        pred = float(costs[index])
+        d_opt, e_opt = points[index]
         business_metrics = self.metrics.compute(
             baseline_cost=base_p,
             scenario_cost=pred,
@@ -82,20 +84,13 @@ class ProcessOptimizer:
         d_vals = np.linspace(duration_bounds[0], duration_bounds[1], grid_d)
         e_vals = np.linspace(error_bounds[0], error_bounds[1], grid_e)
         tol = max(target_cost * (tolerance_pct / 100.0), 1.0)
-        best: dict | None = None
-        for d in d_vals:
-            for e in e_vals:
-                p = self._predict(task_name, float(d), float(e))
-                gap = abs(p - target_cost)
-                dist_move = abs(float(d) - current_duration) + abs(float(e) - current_error)
-                score = (gap, dist_move)
-                if best is None or score < best["score"]:
-                    best = {"score": score, "d": float(d), "e": float(e), "p": float(p)}
-        assert best is not None
-        d_opt = best["d"]
-        e_opt = best["e"]
-        p_opt = best["p"]
-        base_p = self._predict(task_name, current_duration, current_error)
+        points, costs, base_p = self._grid(task_name, d_vals, e_vals, current_duration, current_error)
+        index = min(range(len(points)), key=lambda i: (
+            abs(float(costs[i]) - target_cost),
+            abs(points[i][0] - current_duration) + abs(points[i][1] - current_error),
+        ))
+        d_opt, e_opt = points[index]
+        p_opt = float(costs[index])
         biz = self.metrics.compute(
             baseline_cost=base_p,
             scenario_cost=p_opt,

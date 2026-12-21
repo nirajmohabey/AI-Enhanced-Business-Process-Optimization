@@ -51,7 +51,6 @@ class ScenarioSimulator:
             )
 
         return {
-            "task_name": task_name,
             "baseline": {
                 "duration_hours": baseline_duration_hours,
                 "error_rate": baseline_error_rate,

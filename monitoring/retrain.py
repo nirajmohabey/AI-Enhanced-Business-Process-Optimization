@@ -36,6 +36,7 @@ class RetrainAdvisor:
             reasons.append("production_feedback_mae_exceeds_offline_baseline")
 
         return {
+            "manual_approval_required": True,
             "retrain_recommended": bool(reasons),
             "reasons": reasons,
             "drift": drift_status,

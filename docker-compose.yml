@@ -2,10 +2,14 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       BPO_LOG_LEVEL: INFO
-      BPO_CORS_ORIGINS: "*"
+      BPO_TRUSTED_CLIENTS:
+    logging:
+      options:
+        max-size: "2m"
+        max-file: "3"
     volumes:
       - ./monitoring/data:/app/monitoring/data
       - ./logs:/app/logs

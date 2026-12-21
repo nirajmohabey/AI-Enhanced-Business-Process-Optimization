@@ -6,6 +6,7 @@ __pycache__/
 .mypy_cache/
 .env
 monitoring/data/*.jsonl
+monitoring/data/*.sqlite3*
 models/artifacts/*.joblib
 models/artifacts/manifest.json
 models/artifacts/reference_stats.json
