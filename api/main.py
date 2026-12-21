@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from logging.handlers import RotatingFileHandler
+from threading import BoundedSemaphore
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -20,6 +24,7 @@ from api.dependencies import (
     require_simulator,
 )
 from api.schemas import FeedbackRequest, OptimizeRequest, PredictRequest, SimulateRequest
+from api.request_limits import RequestLimits
 from core.config import get_settings, load_ops_config
 from decision_engine.business_metrics import KPI_SUMMARY, BusinessMetricsCalculator
 from decision_engine.optimizer import ProcessOptimizer
@@ -28,7 +33,7 @@ from decision_engine.simulator import ScenarioSimulator
 from features.compute import FeatureComputer
 from models.inference import load_bundle, load_reference_stats
 from monitoring.drift import DriftDetector
-from monitoring.feedback_store import FeedbackStore
+from monitoring.feedback_store import FeedbackStore, StorageUnavailable
 from monitoring.retrain import RetrainAdvisor
 
 logger = logging.getLogger("bpo.api")
@@ -41,7 +46,7 @@ def _configure_logging(settings, app: FastAPI) -> None:
     log_path = settings.resolved_api_log_path.resolve()
     bpo = logging.getLogger("bpo")
     bpo.setLevel(getattr(logging, settings.log_level.upper(), logging.INFO))
-    fh = logging.FileHandler(log_path, encoding="utf-8")
+    fh = RotatingFileHandler(log_path, maxBytes=1_048_576, backupCount=3, encoding="utf-8")
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
     bpo.addHandler(fh)
     app.state._bpo_logging_configured = True
@@ -72,6 +77,7 @@ async def lifespan(app: FastAPI):
     b = app.state.bundle
     app.state.simulator = ScenarioSimulator(b, hourly_value_usd=hourly) if b else None
     app.state.optimizer = ProcessOptimizer(b, hourly_value_usd=hourly) if b else None
+    app.state.optimization_slot = BoundedSemaphore(1)
     app.state.rec_engine = StructuredRecommendationEngine(ref_stats or {})
 
     primary = (b.manifest.get("primary_model") if b else None) or "random_forest"
@@ -109,6 +115,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestLimits)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request: Request, exc: RequestValidationError):
+    return JSONResponse({"detail": "Invalid request fields"}, status_code=422)
+
+
+@app.exception_handler(StorageUnavailable)
+async def telemetry_unavailable(request: Request, exc: StorageUnavailable):
+    return JSONResponse({"detail": "Telemetry storage unavailable"}, status_code=503)
 
 static_dir = Path(__file__).resolve().parent / "static"
 templates_dir = Path(__file__).resolve().parent / "templates"
@@ -127,13 +144,22 @@ def health(request: Request):
     }
 
 
+@app.get("/ready")
+def ready(request: Request):
+    st = request.app.state
+    if st.bundle is None or not st.feedback_store.ready():
+        raise HTTPException(503, "Model or telemetry capacity unavailable")
+    return {"status": "ready"}
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(request=request, name="index.html")
 
 
 @app.post("/predict")
 def predict(
+    request: Request,
     body: PredictRequest,
     st: Annotated[Any, Depends(require_predict_stack)],
 ):
@@ -141,7 +167,6 @@ def predict(
     X = computer.row_to_frame(body.task_name, body.duration_hours, body.error_rate)
     pred_primary = float(st.bundle.predict_primary(X)[0])
     pred_linear = float(st.bundle.predict_linear(X)[0])
-    st.drift_detector.observe(body.duration_hours, body.error_rate)
 
     recs = st.rec_engine.recommend(
         body.task_name,
@@ -152,15 +177,17 @@ def predict(
     )
 
     primary_name = st.bundle.manifest.get("primary_model", "random_forest")
-    pid = st.feedback_store.append_prediction(
-        {
+    pid = None
+    principal = request.state.principal
+    if principal:
+        pid = st.feedback_store.append_prediction({
             "task_name": body.task_name,
             "duration_hours": body.duration_hours,
             "error_rate": body.error_rate,
             "predicted_cost": pred_primary,
             "model": primary_name,
-        }
-    )
+        }, principal)
+        st.drift_detector.observe(body.duration_hours, body.error_rate, principal)
 
     hourly = float(st.ops_config.get("business", {}).get("hourly_value_usd", 85))
     calc = BusinessMetricsCalculator(hourly_value_usd=hourly)
@@ -172,8 +199,7 @@ def predict(
     )
 
     logger.info(
-        "predict task=%s cost_primary=%.2f cost_linear=%.2f id=%s",
-        body.task_name,
+        "predict cost_primary=%.2f cost_linear=%.2f id=%s",
         pred_primary,
         pred_linear,
         pid,
@@ -204,29 +230,45 @@ def simulate(
 
 
 @app.post("/optimize")
-def optimize(
+async def optimize(
+    request: Request,
     body: OptimizeRequest,
     opt: Annotated[ProcessOptimizer, Depends(require_optimizer)],
 ):
-    if body.mode == "minimize_cost":
-        return opt.minimize_cost(body.task_name)
-    return opt.target_cost(
-        body.task_name,
-        float(body.target_cost or 0),
-        float(body.current_duration_hours or 0),
-        float(body.current_error_rate or 0),
-        tolerance_pct=body.tolerance_pct,
-    )
+    slot = request.app.state.optimization_slot
+
+    def search():
+        # The worker retains the slot until native model code finishes, even
+        # if the caller disconnects or the response deadline expires.
+        if not slot.acquire(blocking=False):
+            raise HTTPException(429, "Optimization busy")
+        try:
+            if body.mode == "minimize_cost":
+                return opt.minimize_cost(body.task_name)
+            return opt.target_cost(
+                body.task_name, float(body.target_cost), float(body.current_duration_hours),
+                float(body.current_error_rate), tolerance_pct=body.tolerance_pct,
+            )
+        finally:
+            slot.release()
+
+    if await request.is_disconnected():
+        raise HTTPException(408, "Client disconnected")
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(search), timeout=10)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "Optimization timed out") from None
 
 
 @app.post("/feedback")
 def feedback(
+    request: Request,
     body: FeedbackRequest,
     store: Annotated[FeedbackStore, Depends(require_feedback_store)],
 ):
-    ok = store.attach_actual(body.prediction_id, body.actual_cost_usd)
+    ok = store.attach_actual(str(body.prediction_id), body.actual_cost_usd, request.state.principal)
     if not ok:
-        raise HTTPException(status_code=404, detail="prediction_id not found")
+        raise HTTPException(status_code=404, detail="Prediction unavailable for feedback")
     logger.info("feedback id=%s actual=%.2f", body.prediction_id, body.actual_cost_usd)
     return {"ok": True, "message": "actual_cost attached"}
 
@@ -257,6 +299,7 @@ def metrics(st: Annotated[Any, Depends(require_metrics_stack)]):
             "feedback_mae": advice.get("feedback_mae"),
             "retrain": {
                 "retrain_recommended": advice.get("retrain_recommended"),
+                "manual_approval_required": advice["manual_approval_required"],
                 "reasons": advice.get("reasons"),
             },
         },

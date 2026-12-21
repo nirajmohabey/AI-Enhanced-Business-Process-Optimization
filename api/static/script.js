@@ -26,7 +26,7 @@ document.getElementById('predictionForm').addEventListener('submit', async (even
         const data = await response.json();
 
         document.getElementById('result').classList.remove('hidden');
-        document.getElementById('predictionId').textContent = data.prediction_id;
+        document.getElementById('predictionId').textContent = data.prediction_id || 'Anonymous preview';
         document.getElementById('predictedCost').textContent = data.predicted_cost.toFixed(2);
         document.getElementById('linearCost').textContent = data.baseline_linear_cost.toFixed(2);
         document.getElementById('modelName').textContent = data.primary_model;

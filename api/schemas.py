@@ -2,11 +2,21 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, UUID4, field_validator, model_validator
 
 
-class PredictRequest(BaseModel):
+class NamedTask(BaseModel):
     task_name: str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("task_name")
+    @classmethod
+    def printable_task(cls, value: str) -> str:
+        if not value.isprintable() or not value.strip():
+            raise ValueError("Task name must contain printable text")
+        return value.strip()
+
+
+class PredictRequest(NamedTask):
     duration_hours: float = Field(..., gt=0, le=500)
     error_rate: float = Field(..., ge=0, le=100)
 
@@ -16,19 +26,17 @@ class ScenarioItem(BaseModel):
     error_rate: float = Field(..., ge=0, le=100)
 
 
-class SimulateRequest(BaseModel):
-    task_name: str
+class SimulateRequest(NamedTask):
     baseline_duration_hours: float = Field(..., gt=0, le=500)
     baseline_error_rate: float = Field(..., ge=0, le=100)
-    scenarios: List[ScenarioItem] = Field(default_factory=list, min_length=1, max_length=32)
+    scenarios: List[ScenarioItem] = Field(..., min_length=1, max_length=32)
 
 
-class OptimizeRequest(BaseModel):
+class OptimizeRequest(NamedTask):
     mode: Literal["minimize_cost", "target_cost"] = "minimize_cost"
-    task_name: str = Field(..., min_length=1, max_length=200)
-    current_duration_hours: Optional[float] = None
-    current_error_rate: Optional[float] = None
-    target_cost: Optional[float] = None
+    current_duration_hours: Optional[float] = Field(None, gt=0, le=500)
+    current_error_rate: Optional[float] = Field(None, ge=0, le=100)
+    target_cost: Optional[float] = Field(None, ge=0, le=1_000_000)
     tolerance_pct: float = Field(8.0, ge=1, le=50)
 
     @model_validator(mode="after")
@@ -42,5 +50,5 @@ class OptimizeRequest(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    prediction_id: str
-    actual_cost_usd: float = Field(..., ge=0)
+    prediction_id: UUID4
+    actual_cost_usd: float = Field(..., ge=0, le=1_000_000, allow_inf_nan=False)

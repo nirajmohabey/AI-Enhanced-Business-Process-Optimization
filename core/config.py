@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +29,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     project_root: Path = Field(default_factory=_default_root)
@@ -37,8 +38,23 @@ class Settings(BaseSettings):
     api_log_file: str = "api.log"
     raw_data_filename: str = "business_process_data.csv"
     primary_model: str = "random_forest"
-    feedback_path: Optional[Path] = None
+    trusted_clients: dict[str, SecretStr] = Field(default_factory=dict, max_length=100)
     predictions_log_path: Optional[Path] = None
+
+    @field_validator("trusted_clients")
+    @classmethod
+    def validate_clients(cls, clients):
+        tokens = set()
+        for client, secret in clients.items():
+            token = secret.get_secret_value()
+            if not 1 <= len(client) <= 64 or not client.isprintable() or not client.strip():
+                raise ValueError("Invalid client name")
+            if not 32 <= len(token) <= 256 or not all(33 <= ord(c) <= 126 for c in token):
+                raise ValueError("Use a unique random bearer token for each client")
+            if token in tokens:
+                raise ValueError("Client credentials must be distinct")
+            tokens.add(token)
+        return clients
 
     @property
     def data_raw_dir(self) -> Path:
@@ -64,11 +80,9 @@ class Settings(BaseSettings):
     def resolved_api_log_path(self) -> Path:
         return self.logs_dir / self.api_log_file
 
-    def resolved_feedback_path(self) -> Path:
-        return self.feedback_path or (self.monitoring_dir / "feedback.jsonl")
-
     def resolved_predictions_log_path(self) -> Path:
-        return self.predictions_log_path or (self.monitoring_dir / "predictions.jsonl")
+        path = self.predictions_log_path or (self.monitoring_dir / "predictions.sqlite3")
+        return path.with_suffix(".sqlite3") if path.suffix == ".jsonl" else path
 
     @model_validator(mode="after")
     def resolve_relative_paths(self) -> "Settings":

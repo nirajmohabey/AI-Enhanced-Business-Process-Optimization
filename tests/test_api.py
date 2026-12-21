@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -12,11 +13,18 @@ if str(ROOT) not in sys.path:
 
 from api.main import app
 
+TOKENS = {"first": "a" * 32, "second": "b" * 32}
+AUTH = {"Authorization": f"Bearer {TOKENS['first']}"}
+PREDICT = {"task_name": "Coding", "duration_hours": 5, "error_rate": 2}
+
 
 @pytest.fixture(scope="session")
-def client():
-    with TestClient(app) as c:
-        yield c
+def client(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("BPO_TRUSTED_CLIENTS", json.dumps(TOKENS))
+        patch.setenv("BPO_PREDICTIONS_LOG_PATH", str(tmp_path_factory.mktemp("telemetry") / "test.sqlite3"))
+        with TestClient(app) as c:
+            yield c
 
 
 def test_health(client: TestClient):
@@ -68,6 +76,7 @@ def test_simulate(client: TestClient):
 def test_optimize_minimize(client: TestClient):
     r = client.post(
         "/optimize",
+        headers=AUTH,
         json={"mode": "minimize_cost", "task_name": "Coding"},
     )
     assert r.status_code == 200
@@ -80,11 +89,57 @@ def test_optimize_minimize(client: TestClient):
 def test_feedback_roundtrip(client: TestClient):
     p = client.post(
         "/predict",
+        headers=AUTH,
         json={"task_name": "Testing", "duration_hours": 5, "error_rate": 2},
     ).json()
     pid = p["prediction_id"]
     fb = client.post(
         "/feedback",
+        headers=AUTH,
         json={"prediction_id": pid, "actual_cost_usd": float(p["predicted_cost"])},
     )
     assert fb.status_code == 200
+
+
+def test_anonymous_preview_is_not_telemetry(client):
+    recent = len(app.state.drift_detector._recent)
+    response = client.post("/predict", json=PREDICT)
+    assert response.status_code == 200 and response.json()["prediction_id"] is None
+    assert len(app.state.drift_detector._recent) == recent
+    assert client.post("/feedback", json={}).status_code == 401
+    assert client.post("/optimize", json={}).status_code == 401
+    assert client.post("/predict", json=PREDICT, headers={"Authorization": "Bearer invalid"}).status_code == 401
+
+
+def test_single_use_feedback_bound_to_principal(client):
+    pid = client.post("/predict", headers=AUTH, json=PREDICT).json()["prediction_id"]
+    data = {"prediction_id": pid, "actual_cost_usd": 120}
+    other = {"Authorization": f"Bearer {TOKENS['second']}"}
+    assert client.post("/feedback", headers=other, json=data).status_code == 404
+    for bad in ["NaN", "Infinity", -1, 1_000_001]:
+        assert client.post("/feedback", headers=AUTH, json={**data, "actual_cost_usd": bad}).status_code == 422
+    assert client.post("/feedback", headers=AUTH, json=data).status_code == 200
+    assert client.post("/feedback", headers=AUTH, json=data).status_code == 404
+
+
+@pytest.mark.parametrize("name", ["", "  ", "x" * 201, "A\nB", "A\rB", "A\x00B", "A\x1bB"])
+def test_invalid_task_names(client, name):
+    data = {"task_name": name, "baseline_duration_hours": 5, "baseline_error_rate": 2,
+            "scenarios": [{"duration_hours": 4, "error_rate": 1}]}
+    assert client.post("/simulate", json=data).status_code == 422
+    assert client.post("/predict", json={**PREDICT, "task_name": name}).status_code == 422
+
+
+def test_body_limits_before_parsing(client):
+    assert client.post("/simulate", content=b"a" * 16385).status_code == 413
+    assert client.post("/simulate", content=iter([b"a" * 8192, b"b" * 8193])).status_code == 413
+
+
+def test_busy_optimizer_and_storage_pressure(client, monkeypatch):
+    with app.state.optimization_slot:
+        assert client.post("/optimize", headers=AUTH, json={"task_name": "A"}).status_code == 429
+    assert client.get("/ready").status_code == 200
+    monkeypatch.setattr(app.state.feedback_store, "MAX_ROWS", 0)
+    assert client.post("/predict", headers=AUTH, json=PREDICT).status_code == 503
+    assert client.get("/ready").status_code == 503
+    assert client.get("/health").status_code == 200
