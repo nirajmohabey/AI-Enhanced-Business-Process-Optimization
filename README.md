@@ -16,7 +16,7 @@ This repository implements a **layered AI system**:
 
 1. **Data** — CSV ingestion with schema and quality rules.  
 2. **Features** — Consistent online/offline feature rows (lightweight feature-store pattern).  
-3. **ML** — `sklearn` **pipelines** (preprocess + regressor): linear baseline, Random Forest, XGBoost; primary model selected by test MAE; **permutation importance** persisted.  
+3. **ML** — `sklearn` **pipelines** (preprocess + regressor): linear baseline, Random Forest, XGBoost; primary model selected by **validation MAE**, refitted on train plus validation, then reported once on test rows; **permutation importance** of the raw inputs persisted.  
 4. **Decision engine** — Same **KPI calculator** for `/predict`, `/simulate`, and `/optimize`; rule-based **structured recommendations** (no free-form LLM in the critical path).  
 5. **API** — **FastAPI** with OpenAPI docs, CORS, health check.  
 6. **Monitoring** — SQLite stores trusted predictions and optional actual costs. Drift and retraining advice use bounded windows of trusted sources.
@@ -235,8 +235,10 @@ curl -s http://127.0.0.1:8000/metrics
 All `modeled_*` fields are **explicit projections** for decision support (see `decision_engine/business_metrics.py` and `KPI_SUMMARY` in code). They are **consistent** across:
 
 - **`/predict`** — `modeled_business_impact`: compares **primary vs linear** model at the **same** operating point (duration/error unchanged → throughput/efficiency deltas are zero; cost delta reflects model disagreement).  
-- **`/simulate`** — per-scenario **cost reduction %, efficiency gain %, throughput (cycle-time proxy), labor value, error reduction** vs the stated baseline scenario.  
-- **`/optimize`** — **minimize_cost** uses a documented **reference corner** of the feasible grid plus **business_metrics** to the optimum; **target_cost** compares **current** vs **recommended** state.
+- **`/simulate`** — per-scenario **cost reduction %, efficiency gain %, throughput (cycle-time proxy), labor value, error reduction** vs the stated baseline scenario. A percentage is `null` when its baseline is zero; `modeled_error_change_points` still shows the change.  
+- **`/optimize`** — **minimize_cost** uses a documented **reference corner** of the feasible grid plus **business_metrics** to the optimum; **target_cost** compares **current** vs **recommended** state and reports `target_met`. When it is `false`, no searched point is within the tolerance and the closest point is returned with `searched_cost_range`.
+
+**Bundled-data result (seed 42, 2,000 test rows, MAE in USD):** linear 231.0, Random Forest 241.3, XGBoost 247.3. The linear baseline has the lowest error, so the tree models do not add accuracy on this dataset. The primary is still the better of the two tree models, because the linear model is kept as the comparison baseline.
 
 **Disclaimer:** Not audited financials or guaranteed operational savings—intended for portfolio-grade **system design** and **product narrative** with honest labeling.
 

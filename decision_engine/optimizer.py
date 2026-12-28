@@ -12,12 +12,22 @@ from models.inference import ModelBundle
 class ProcessOptimizer:
     """
     Bounded grid search over duration/error to minimize cost or hit a target cost band.
+
+    target_cost always returns the closest point found. Check target_met before
+    acting on it: when False, no searched point is within the tolerance.
     """
 
     def __init__(self, bundle: ModelBundle, hourly_value_usd: float = 85.0):
         self.bundle = bundle
         self.computer = FeatureComputer()
         self.metrics = BusinessMetricsCalculator(hourly_value_usd=hourly_value_usd)
+
+    @staticmethod
+    def _check_bounds(duration_bounds, error_bounds):
+        if not 0 < duration_bounds[0] <= duration_bounds[1]:
+            raise ValueError("Duration bounds must be positive and in ascending order")
+        if not 0 <= error_bounds[0] <= error_bounds[1] <= 100:
+            raise ValueError("Error bounds must be ascending within 0 to 100")
 
     def _grid(self, task_name, d_vals, e_vals, ref_d, ref_e):
         # Preserve duration-major ordering for ties. Include the reference
@@ -38,6 +48,7 @@ class ProcessOptimizer:
         grid_d: int = 36,
         grid_e: int = 16,
     ) -> Dict[str, Any]:
+        self._check_bounds(duration_bounds, error_bounds)
         d_vals = np.linspace(duration_bounds[0], duration_bounds[1], grid_d)
         e_vals = np.linspace(error_bounds[0], error_bounds[1], grid_e)
         # Reference "unoptimized" corner of feasible region (defensible demo default).
@@ -81,6 +92,7 @@ class ProcessOptimizer:
         grid_d: int = 40,
         grid_e: int = 20,
     ) -> Dict[str, Any]:
+        self._check_bounds(duration_bounds, error_bounds)
         d_vals = np.linspace(duration_bounds[0], duration_bounds[1], grid_d)
         e_vals = np.linspace(error_bounds[0], error_bounds[1], grid_e)
         tol = max(target_cost * (tolerance_pct / 100.0), 1.0)
@@ -99,6 +111,7 @@ class ProcessOptimizer:
             baseline_error_rate=current_error,
             scenario_error_rate=e_opt,
         )
+        gap = abs(p_opt - target_cost)
         return {
             "objective": "match_target_cost",
             "task_name": task_name,
@@ -114,6 +127,11 @@ class ProcessOptimizer:
                 "error_rate": round(e_opt, 2),
                 "predicted_cost": round(p_opt, 2),
             },
-            "gap_to_target": round(abs(p_opt - target_cost), 2),
+            "gap_to_target": round(gap, 2),
+            "target_met": gap <= tol,
+            "searched_cost_range": {
+                "min": round(float(np.min(costs)), 2),
+                "max": round(float(np.max(costs)), 2),
+            },
             "business_metrics": biz,
         }

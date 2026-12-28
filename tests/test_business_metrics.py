@@ -28,3 +28,22 @@ def test_same_inputs_zero_duration_efficiency():
     assert out["modeled_efficiency_gain_pct"] == 0.0
     assert out["modeled_throughput_improvement_pct"] == 0.0
     assert out["modeled_cost_reduction_pct"] == 10.0
+
+
+def test_zero_error_baseline_reports_points_not_a_percentage():
+    out = BusinessMetricsCalculator().compute(1000, 1000, 10, 10, 0.0, 5.0)
+    assert out["modeled_error_change_points"] == 5.0
+    assert out["modeled_error_reduction_pct"] is None
+
+    unchanged = BusinessMetricsCalculator().compute(1000, 1000, 10, 10, 0.0, 0.0)
+    assert unchanged["modeled_error_change_points"] == 0.0
+    assert unchanged["modeled_error_reduction_pct"] is None
+
+
+def test_other_zero_baselines_are_undefined():
+    out = BusinessMetricsCalculator().compute(0, 200, 0, 4, 5.0, 10.0)
+    assert out["modeled_cost_reduction_pct"] is None
+    assert out["modeled_efficiency_gain_pct"] is None
+    assert out["modeled_throughput_improvement_pct"] is None
+    assert out["modeled_hours_saved"] == -4
+    assert out["modeled_error_reduction_pct"] == -100.0

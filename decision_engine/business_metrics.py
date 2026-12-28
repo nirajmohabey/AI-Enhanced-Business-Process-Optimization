@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 
 DISCLAIMER_MODELED = (
@@ -13,8 +13,13 @@ KPI_SUMMARY = (
     "Efficiency: (baseline_duration - scenario_duration) / baseline_duration. "
     "Throughput: (T_baseline / T_scenario - 1) as cycle-time proxy. "
     "Labor value: hours_saved × hourly_value_usd. "
-    "Error: reduction in error rate vs baseline scenario."
+    "Error: relative reduction in error rate vs baseline, plus the change in percentage points. "
+    "A relative change is null when its baseline is zero."
 )
+
+
+def _pct_of(change: float, baseline: float) -> Optional[float]:
+    return round(100.0 * float(change) / float(baseline), 2) if baseline > 0 else None
 
 
 @dataclass
@@ -28,6 +33,10 @@ class BusinessMetricsCalculator:
     - modeled_throughput_improvement_pct: (T_baseline / T_scenario - 1) × 100 (cycle-time proxy)
     - modeled_labor_value_usd: hours_saved × hourly_value_usd
     - modeled_error_reduction_pct: reduction in error rate vs baseline scenario
+    - modeled_error_change_points: scenario minus baseline error rate, in percentage points
+
+    A percentage is None when its baseline is zero or negative, because a relative
+    change is undefined there. Absolute changes are always reported.
     """
 
     hourly_value_usd: float = 85.0
@@ -44,42 +53,27 @@ class BusinessMetricsCalculator:
         baseline_cost = float(baseline_cost)
         scenario_cost = float(scenario_cost)
         cost_delta = baseline_cost - scenario_cost
-        cost_reduction_pct = (
-            float(100.0 * cost_delta / baseline_cost) if baseline_cost > 0 else 0.0
-        )
-
         hours_saved = float(baseline_duration_hours - scenario_duration_hours)
-        efficiency_gain_pct = (
-            float(100.0 * hours_saved / baseline_duration_hours)
-            if baseline_duration_hours > 0
-            else 0.0
-        )
         modeled_value_usd = hours_saved * self.hourly_value_usd
 
+        throughput_improvement_pct = None
         if baseline_duration_hours > 0 and scenario_duration_hours > 0:
-            throughput_improvement_pct = float(
-                100.0 * (baseline_duration_hours / scenario_duration_hours - 1.0)
+            throughput_improvement_pct = round(
+                100.0 * (baseline_duration_hours / scenario_duration_hours - 1.0), 2
             )
-        else:
-            throughput_improvement_pct = 0.0
-
-        error_reduction_pct = (
-            float(
-                100.0
-                * (baseline_error_rate - scenario_error_rate)
-                / max(baseline_error_rate, 1e-6)
-            )
-            if baseline_error_rate > 0
-            else 0.0
-        )
 
         return {
-            "modeled_cost_reduction_pct": round(cost_reduction_pct, 2),
-            "modeled_efficiency_gain_pct": round(efficiency_gain_pct, 2),
+            "modeled_cost_reduction_pct": _pct_of(cost_delta, baseline_cost),
+            "modeled_efficiency_gain_pct": _pct_of(hours_saved, baseline_duration_hours),
             "modeled_hours_saved": round(hours_saved, 2),
             "modeled_labor_value_usd": round(modeled_value_usd, 2),
-            "modeled_throughput_improvement_pct": round(throughput_improvement_pct, 2),
-            "modeled_error_reduction_pct": round(error_reduction_pct, 2),
+            "modeled_throughput_improvement_pct": throughput_improvement_pct,
+            "modeled_error_reduction_pct": _pct_of(
+                baseline_error_rate - scenario_error_rate, baseline_error_rate
+            ),
+            "modeled_error_change_points": round(
+                float(scenario_error_rate - baseline_error_rate), 2
+            ),
             "assumptions": {
                 "hourly_value_usd": self.hourly_value_usd,
                 "throughput_proxy": "relative_cycle_time_baseline_vs_scenario",

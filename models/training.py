@@ -10,6 +10,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import sklearn
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
@@ -51,6 +52,7 @@ def run_training(
     raw_csv: Path,
     artifact_dir: Path,
     test_size: float = 0.2,
+    val_size: float = 0.2,
     random_state: int = 42,
 ) -> Dict[str, Any]:
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -60,66 +62,65 @@ def run_training(
     X = df[["Duration_Hours", "Error_Rate", "Task_Name"]]
     y = df["Cost_USD"].values
 
-    X_train, X_test, y_train, y_test = train_test_split(
+    # Test rows are set aside first. Validation rows, taken from the rest, choose the model.
+    X_dev, X_test, y_dev, y_test = train_test_split(
         X, y, test_size=test_size, random_state=random_state
     )
-
-    linear = _make_pipeline(LinearRegression())
-    rf = _make_pipeline(
-        RandomForestRegressor(n_estimators=200, max_depth=16, random_state=random_state, n_jobs=1)
+    X_train, X_val, y_train, y_val = train_test_split(
+        X_dev, y_dev, test_size=val_size, random_state=random_state
     )
 
-    linear.fit(X_train, y_train)
-    rf.fit(X_train, y_train)
-
-    models: Dict[str, Pipeline] = {"linear_regression": linear, "random_forest": rf}
+    estimators: Dict[str, Any] = {
+        "linear_regression": LinearRegression(),
+        "random_forest": RandomForestRegressor(
+            n_estimators=200, max_depth=16, random_state=random_state, n_jobs=1
+        ),
+    }
     if _HAS_XGB:
-        xgb = _make_pipeline(
-            XGBRegressor(
-                n_estimators=300,
-                max_depth=8,
-                learning_rate=0.05,
-                subsample=0.9,
-                colsample_bytree=0.9,
-                random_state=random_state,
-                n_jobs=1,
-                verbosity=0,
-            )
+        estimators["xgboost"] = XGBRegressor(
+            n_estimators=300,
+            max_depth=8,
+            learning_rate=0.05,
+            subsample=0.9,
+            colsample_bytree=0.9,
+            random_state=random_state,
+            n_jobs=1,
+            verbosity=0,
         )
-        xgb.fit(X_train, y_train)
-        models["xgboost"] = xgb
 
-    metrics: Dict[str, Any] = {}
-    for name, pipe in models.items():
-        pred = pipe.predict(X_test)
-        rep = evaluate_regressor(y_test, pred)
-        metrics[name] = rep.to_dict()
+    metrics_validation: Dict[str, Any] = {}
+    for name, estimator in estimators.items():
+        candidate = _make_pipeline(clone(estimator)).fit(X_train, y_train)
+        metrics_validation[name] = evaluate_regressor(y_val, candidate.predict(X_val)).to_dict()
 
-    advanced_candidates = [("random_forest", rf)]
-    if _HAS_XGB:
-        advanced_candidates.append(("xgboost", models["xgboost"]))
-    primary_name, primary_pipe = min(
-        advanced_candidates, key=lambda item: metrics[item[0]]["mae"]
+    # The linear model is the comparison baseline, so it is not a candidate for primary.
+    primary_name = min(
+        (n for n in estimators if n != "linear_regression"),
+        key=lambda n: metrics_validation[n]["mae"],
     )
 
-    pred_primary = primary_pipe.predict(X_test)
-    fi_names = list(primary_pipe.named_steps["prep"].get_feature_names_out())
+    # Refit on all development rows, then open the test rows once to report every model.
+    models: Dict[str, Pipeline] = {
+        name: _make_pipeline(estimator).fit(X_dev, y_dev) for name, estimator in estimators.items()
+    }
+    metrics = {
+        name: evaluate_regressor(y_test, pipe.predict(X_test)).to_dict() for name, pipe in models.items()
+    }
+
     sub_n = min(500, len(X_test))
-    X_sub = X_test.iloc[:sub_n]
-    y_sub = y_test[:sub_n]
     importance = top_permutation_importance(
-        primary_pipe, X_sub, y_sub, fi_names, n_repeats=5, top_k=15
+        models[primary_name], X_test.iloc[:sub_n], y_test[:sub_n], n_repeats=5, top_k=15
     )
 
-    tc = X_train["Task_Name"].value_counts().head(25)
+    tc = X_dev["Task_Name"].value_counts().head(25)
     reference_stats = {
         "Duration_Hours": {
-            "mean": float(X_train["Duration_Hours"].mean()),
-            "std": float(X_train["Duration_Hours"].std() or 1.0),
+            "mean": float(X_dev["Duration_Hours"].mean()),
+            "std": float(X_dev["Duration_Hours"].std() or 1.0),
         },
         "Error_Rate": {
-            "mean": float(X_train["Error_Rate"].mean()),
-            "std": float(X_train["Error_Rate"].std() or 1.0),
+            "mean": float(X_dev["Error_Rate"].mean()),
+            "std": float(X_dev["Error_Rate"].std() or 1.0),
         },
         "task_counts": {str(k): int(v) for k, v in tc.items()},
     }
@@ -132,9 +133,13 @@ def run_training(
         "sklearn_version": sklearn.__version__,
         "data_source": str(raw_csv.resolve()),
         "n_rows": int(len(df)),
-        "n_train": int(len(X_train)),
+        "n_train": int(len(X_dev)),
+        "n_selection_train": int(len(X_train)),
+        "n_validation": int(len(X_val)),
         "n_test": int(len(X_test)),
         "primary_model": primary_name,
+        "selection": {"metric": "mae", "split": "validation"},
+        "metrics_validation": metrics_validation,
         "metrics_test": metrics,
         "feature_importance": importance[:15],
         "models_saved": list(models.keys()),

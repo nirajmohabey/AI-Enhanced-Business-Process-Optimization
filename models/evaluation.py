@@ -30,13 +30,15 @@ def top_permutation_importance(
     pipeline: Pipeline,
     X_val,
     y_val,
-    feature_names: list[str],
     n_repeats: int = 8,
     random_state: int = 42,
     top_k: int = 12,
 ) -> list[dict[str, Any]]:
     """
     Permutation importance on held-out data (model-agnostic, works with pipelines).
+
+    The pipeline is permuted at its input, so scores belong to the raw columns of
+    X_val, not to the encoded columns inside the pipeline.
     """
     result = permutation_importance(
         pipeline,
@@ -50,10 +52,9 @@ def top_permutation_importance(
     out: list[dict[str, Any]] = []
     for idx in order[:top_k]:
         i = int(idx)
-        fname = feature_names[i] if i < len(feature_names) else f"feature_{i}"
         out.append(
             {
-                "feature": fname,
+                "feature": str(X_val.columns[i]),
                 "importance_mean": float(result.importances_mean[i]),
                 "importance_std": float(result.importances_std[i]),
             }
