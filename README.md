@@ -210,7 +210,7 @@ curl -s -X POST http://127.0.0.1:8000/simulate \
 curl -s -X POST http://127.0.0.1:8000/optimize \
   -H "Authorization: Bearer $BPO_TOKEN" \
   -H "Content-Type: application/json" \
-  -d "{\"mode\":\"minimize_cost\",\"task_name\":\"Coding\"}"
+  -d "{\"mode\":\"minimize_cost\",\"task_name\":\"Coding\",\"current_duration_hours\":10,\"current_error_rate\":5,\"max_reduction_pct\":25}"
 ```
 
 **Attach actual cost (closes the loop)**
@@ -235,8 +235,9 @@ curl -s http://127.0.0.1:8000/metrics
 All `modeled_*` fields are **explicit projections** for decision support (see `decision_engine/business_metrics.py` and `KPI_SUMMARY` in code). They are **consistent** across:
 
 - **`/predict`** — `modeled_business_impact`: compares **primary vs linear** model at the **same** operating point (duration/error unchanged → throughput/efficiency deltas are zero; cost delta reflects model disagreement).  
+- **`/predict` recommendations** — `estimated_impact_usd` is the model's own cost difference at the training average. It is `null` when the model found no effect. In the bundled synthetic data cost is hours times a random rate, so error rate and task have no effect on cost.  
 - **`/simulate`** — per-scenario **cost reduction %, efficiency gain %, throughput (cycle-time proxy), labor value, error reduction** vs the stated baseline scenario. A percentage is `null` when its baseline is zero; `modeled_error_change_points` still shows the change.  
-- **`/optimize`** — **minimize_cost** uses a documented **reference corner** of the feasible grid plus **business_metrics** to the optimum; **target_cost** compares **current** vs **recommended** state and reports `target_met`. When it is `false`, no searched point is within the tolerance and the closest point is returned with `searched_cost_range`.
+- **`/optimize`** — both modes start from your **current** state, which must lie inside the training data. **minimize_cost** searches states that are shorter and cleaner by at most `max_reduction_pct` (25 by default) and keeps the current state when nothing is cheaper; **target_cost** compares **current** vs **recommended** state and reports `target_met`. When it is `false`, no searched point is within the tolerance and the closest point is returned with `searched_cost_range`.
 
 **Bundled-data result (seed 42, 2,000 test rows, MAE in USD):** linear 231.0, Random Forest 241.3, XGBoost 247.3. The linear baseline has the lowest error, so the tree models do not add accuracy on this dataset. The primary is still the better of the two tree models, because the linear model is kept as the comparison baseline.
 

@@ -34,18 +34,16 @@ class SimulateRequest(NamedTask):
 
 class OptimizeRequest(NamedTask):
     mode: Literal["minimize_cost", "target_cost"] = "minimize_cost"
-    current_duration_hours: Optional[float] = Field(None, gt=0, le=500)
-    current_error_rate: Optional[float] = Field(None, ge=0, le=100)
+    current_duration_hours: float = Field(..., gt=0, le=500)
+    current_error_rate: float = Field(..., ge=0, le=100)
+    max_reduction_pct: float = Field(25.0, ge=1, le=90)
     target_cost: Optional[float] = Field(None, ge=0, le=1_000_000)
     tolerance_pct: float = Field(8.0, ge=1, le=50)
 
     @model_validator(mode="after")
     def validate_mode_fields(self):
-        if self.mode == "target_cost":
-            if self.target_cost is None:
-                raise ValueError("target_cost is required when mode is target_cost")
-            if self.current_duration_hours is None or self.current_error_rate is None:
-                raise ValueError("current_duration_hours and current_error_rate required for target_cost mode")
+        if self.mode == "target_cost" and self.target_cost is None:
+            raise ValueError("target_cost is required when mode is target_cost")
         return self
 
 
