@@ -76,9 +76,13 @@ async def lifespan(app: FastAPI):
     hourly = float(app.state.ops_config.get("business", {}).get("hourly_value_usd", 85))
     b = app.state.bundle
     app.state.simulator = ScenarioSimulator(b, hourly_value_usd=hourly) if b else None
-    app.state.optimizer = ProcessOptimizer(b, hourly_value_usd=hourly) if b else None
+    app.state.optimizer = (
+        ProcessOptimizer(b, hourly_value_usd=hourly, reference_stats=ref_stats) if b else None
+    )
     app.state.optimization_slot = BoundedSemaphore(1)
-    app.state.rec_engine = StructuredRecommendationEngine(ref_stats or {})
+    app.state.rec_engine = StructuredRecommendationEngine(
+        ref_stats or {}, b.manifest.get("feature_importance") if b else None
+    )
 
     primary = (b.manifest.get("primary_model") if b else None) or "random_forest"
     test_mae = None
@@ -174,6 +178,9 @@ def predict(
         body.error_rate,
         pred_primary,
         linear_baseline_cost=pred_linear,
+        cost_at=lambda duration, error: st.bundle.predict_primary(
+            computer.row_to_frame(body.task_name, duration, error)
+        )[0],
     )
 
     primary_name = st.bundle.manifest.get("primary_model", "random_forest")
@@ -244,11 +251,16 @@ async def optimize(
             raise HTTPException(429, "Optimization busy")
         try:
             if body.mode == "minimize_cost":
-                return opt.minimize_cost(body.task_name)
+                return opt.minimize_cost(
+                    body.task_name, body.current_duration_hours, body.current_error_rate,
+                    max_reduction_pct=body.max_reduction_pct,
+                )
             return opt.target_cost(
-                body.task_name, float(body.target_cost), float(body.current_duration_hours),
-                float(body.current_error_rate), tolerance_pct=body.tolerance_pct,
+                body.task_name, float(body.target_cost), body.current_duration_hours,
+                body.current_error_rate, tolerance_pct=body.tolerance_pct,
             )
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
         finally:
             slot.release()
 

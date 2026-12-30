@@ -117,10 +117,14 @@ def run_training(
         "Duration_Hours": {
             "mean": float(X_dev["Duration_Hours"].mean()),
             "std": float(X_dev["Duration_Hours"].std() or 1.0),
+            "min": float(X_dev["Duration_Hours"].min()),
+            "max": float(X_dev["Duration_Hours"].max()),
         },
         "Error_Rate": {
             "mean": float(X_dev["Error_Rate"].mean()),
             "std": float(X_dev["Error_Rate"].std() or 1.0),
+            "min": float(X_dev["Error_Rate"].min()),
+            "max": float(X_dev["Error_Rate"].max()),
         },
         "task_counts": {str(k): int(v) for k, v in tc.items()},
     }

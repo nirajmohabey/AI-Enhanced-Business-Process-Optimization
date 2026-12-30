@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -13,14 +13,39 @@ class ProcessOptimizer:
     """
     Bounded grid search over duration/error to minimize cost or hit a target cost band.
 
+    Every result starts from the caller's current state and stays inside the training
+    data (``limits``), because the model has seen nothing outside it.
+
     target_cost always returns the closest point found. Check target_met before
     acting on it: when False, no searched point is within the tolerance.
     """
 
-    def __init__(self, bundle: ModelBundle, hourly_value_usd: float = 85.0):
+    def __init__(
+        self,
+        bundle: ModelBundle,
+        hourly_value_usd: float = 85.0,
+        reference_stats: Optional[Dict[str, Any]] = None,
+    ):
         self.bundle = bundle
+        stats = reference_stats or {}
+        self.duration_limits = self._limits(stats.get("Duration_Hours", {}), (1.0, 20.0))
+        self.error_limits = self._limits(stats.get("Error_Rate", {}), (0.0, 10.0))
         self.computer = FeatureComputer()
         self.metrics = BusinessMetricsCalculator(hourly_value_usd=hourly_value_usd)
+
+    @staticmethod
+    def _limits(stats: Dict[str, float], default: Tuple[float, float]) -> Tuple[float, float]:
+        return float(stats.get("min", default[0])), float(stats.get("max", default[1]))
+
+    def _check_current(self, duration: float, error: float) -> None:
+        for name, value, (low, high) in (
+            ("duration", duration, self.duration_limits),
+            ("error rate", error, self.error_limits),
+        ):
+            if not low <= value <= high:
+                raise ValueError(
+                    f"Current {name} {value:g} is outside the training data ({low:g} to {high:g})"
+                )
 
     @staticmethod
     def _check_bounds(duration_bounds, error_bounds):
@@ -43,21 +68,27 @@ class ProcessOptimizer:
     def minimize_cost(
         self,
         task_name: str,
-        duration_bounds: Tuple[float, float] = (1.0, 24.0),
-        error_bounds: Tuple[float, float] = (0.0, 15.0),
+        current_duration: float,
+        current_error: float,
+        max_reduction_pct: float = 25.0,
         grid_d: int = 36,
         grid_e: int = 16,
     ) -> Dict[str, Any]:
-        self._check_bounds(duration_bounds, error_bounds)
-        d_vals = np.linspace(duration_bounds[0], duration_bounds[1], grid_d)
-        e_vals = np.linspace(error_bounds[0], error_bounds[1], grid_e)
-        # Reference "unoptimized" corner of feasible region (defensible demo default).
-        ref_d = float(duration_bounds[1])
-        ref_e = float((error_bounds[0] + error_bounds[1]) / 2.0)
+        """Find the cheapest state within reach: shorter and cleaner by at most max_reduction_pct."""
+        if not 0 < max_reduction_pct < 100:
+            raise ValueError("The reduction limit must be between 0 and 100")
+        self._check_current(current_duration, current_error)
+        keep = 1.0 - max_reduction_pct / 100.0
+        ref_d, ref_e = float(current_duration), float(current_error)
+        d_vals = np.linspace(max(self.duration_limits[0], ref_d * keep), ref_d, grid_d)
+        e_vals = np.linspace(max(self.error_limits[0], ref_e * keep), ref_e, grid_e)
         points, costs, base_p = self._grid(task_name, d_vals, e_vals, ref_d, ref_e)
         index = int(np.argmin(costs))
         pred = float(costs[index])
         d_opt, e_opt = points[index]
+        improved = pred < base_p
+        if not improved:
+            pred, d_opt, e_opt = base_p, ref_d, ref_e
         business_metrics = self.metrics.compute(
             baseline_cost=base_p,
             scenario_cost=pred,
@@ -69,6 +100,8 @@ class ProcessOptimizer:
         return {
             "objective": "minimize_predicted_cost",
             "task_name": task_name,
+            "improvement_found": improved,
+            "max_reduction_pct": max_reduction_pct,
             "reference_state": {
                 "duration_hours": round(ref_d, 2),
                 "error_rate": round(ref_e, 2),
@@ -87,11 +120,14 @@ class ProcessOptimizer:
         current_duration: float,
         current_error: float,
         tolerance_pct: float = 8.0,
-        duration_bounds: Tuple[float, float] = (1.0, 24.0),
-        error_bounds: Tuple[float, float] = (0.0, 15.0),
+        duration_bounds: Optional[Tuple[float, float]] = None,
+        error_bounds: Optional[Tuple[float, float]] = None,
         grid_d: int = 40,
         grid_e: int = 20,
     ) -> Dict[str, Any]:
+        self._check_current(current_duration, current_error)
+        duration_bounds = duration_bounds or self.duration_limits
+        error_bounds = error_bounds or self.error_limits
         self._check_bounds(duration_bounds, error_bounds)
         d_vals = np.linspace(duration_bounds[0], duration_bounds[1], grid_d)
         e_vals = np.linspace(error_bounds[0], error_bounds[1], grid_e)

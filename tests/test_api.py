@@ -15,6 +15,7 @@ from api.main import app
 
 TOKENS = {"first": "a" * 32, "second": "b" * 32}
 AUTH = {"Authorization": f"Bearer {TOKENS['first']}"}
+CURRENT = {"task_name": "Coding", "current_duration_hours": 12, "current_error_rate": 5}
 PREDICT = {"task_name": "Coding", "duration_hours": 5, "error_rate": 2}
 
 
@@ -77,13 +78,25 @@ def test_optimize_minimize(client: TestClient):
     r = client.post(
         "/optimize",
         headers=AUTH,
-        json={"mode": "minimize_cost", "task_name": "Coding"},
+        json={"mode": "minimize_cost", **CURRENT},
     )
     assert r.status_code == 200
     out = r.json()
-    assert "recommended_duration_hours" in out
+    assert 9 <= out["recommended_duration_hours"] <= 12
+    assert out["reference_state"]["duration_hours"] == 12
     assert "business_metrics" in out
     assert "reference_state" in out
+
+
+@pytest.mark.parametrize("change", [{"current_duration_hours": None}, {"current_duration_hours": 24}])
+def test_optimize_needs_a_known_current_state(client, change):
+    assert client.post("/optimize", headers=AUTH, json={**CURRENT, **change}).status_code == 422
+
+
+def test_error_rate_saving_is_not_invented(client):
+    body = {"task_name": "Coding", "duration_hours": 10, "error_rate": 9}
+    recs = {r["id"]: r for r in client.post("/predict", json=body).json()["recommendations"]}
+    assert recs["reduce_error_rate"]["estimated_impact_usd"] is None
 
 
 def test_feedback_roundtrip(client: TestClient):
@@ -137,7 +150,7 @@ def test_body_limits_before_parsing(client):
 
 def test_busy_optimizer_and_storage_pressure(client, monkeypatch):
     with app.state.optimization_slot:
-        assert client.post("/optimize", headers=AUTH, json={"task_name": "A"}).status_code == 429
+        assert client.post("/optimize", headers=AUTH, json=CURRENT).status_code == 429
     assert client.get("/ready").status_code == 200
     monkeypatch.setattr(app.state.feedback_store, "MAX_ROWS", 0)
     assert client.post("/predict", headers=AUTH, json=PREDICT).status_code == 503

@@ -36,8 +36,7 @@ document.getElementById('predictionForm').addEventListener('submit', async (even
             const impact = r.estimated_impact_usd != null
                 ? ` · est. $${Number(r.estimated_impact_usd).toFixed(0)}`
                 : '';
-            const conf = r.confidence != null ? ` · conf ${r.confidence}` : '';
-            return `<li><strong>${r.title}</strong> (${r.priority})${impact}${conf}<br><small>${r.rationale}</small></li>`;
+            return `<li><strong>${r.title}</strong> (${r.priority})${impact}<br><small>${r.rationale}</small></li>`;
         }).join('');
 
         const m = data.modeled_business_impact || {};
